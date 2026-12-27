@@ -636,11 +636,13 @@ internal static partial class TestRunner
         AppConfig cfgA = new AppConfig();
         cfgA.DeviceName = "TestA";
         cfgA.DownloadDir = _dirA;
+        cfgA.ScanWithDefender = false;
         cfgA.Save();
         AppPaths.Initialize(Path.Combine(_root, "dataB"));
         AppConfig cfgB = new AppConfig();
         cfgB.DeviceName = "TestB";
         cfgB.DownloadDir = _dirB;
+        cfgB.ScanWithDefender = false;
         cfgB.Save();
 
         _a = new LanDropService(cfgA);

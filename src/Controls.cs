@@ -326,15 +326,16 @@ namespace LanDrop
             bool send = Task.Direction == TransferDirection.Send;
             Color accent = send ? Theme.Accent : Color.FromArgb(22, 163, 106);
             Color accentSoft = send ? Theme.AccentSoft : Theme.SuccessSoft;
-            Color iconColor = accent;
-            if (Task.Status == TransferStatus.Failed) { accent = Theme.Danger; accentSoft = Theme.DangerSoft; }
+            if (Task.Status == TransferStatus.Failed || Task.Status == TransferStatus.Blocked) { accent = Theme.Danger; accentSoft = Theme.DangerSoft; }
             else if (Task.Status == TransferStatus.Cancelled || Task.Status == TransferStatus.Declined) { accent = Color.FromArgb(150, 160, 178); accentSoft = Color.FromArgb(238, 241, 246); }
+            Color iconColor = accent;
 
             // icon
             RectangleF ic = new RectangleF(Theme.S(18), Theme.S(26), Theme.S(40), Theme.S(40));
             using (SolidBrush b = new SolidBrush(accentSoft)) g.FillEllipse(b, ic);
             string glyph = send ? "↑" : "↓";
             if (Task.Status == TransferStatus.Completed) glyph = send ? "✓" : "✓";
+            else if (Task.Status == TransferStatus.Blocked) glyph = "!";
             using (Font gf = new Font("Segoe UI Symbol", Theme.S(12) > 13 ? 11f : 11f, FontStyle.Bold))
                 Theme.DrawTextCenter(g, glyph, gf, iconColor, Rectangle.Round(ic));
 
@@ -363,11 +364,24 @@ namespace LanDrop
             Rectangle lineRect = new Rectangle(barX, Theme.S(72), barW, Theme.S(18));
             string status = Task.StatusText ?? "";
             Color statusColor = Theme.TextSecondary;
-            if (Task.Status == TransferStatus.Completed) { statusColor = Theme.Success; }
+            bool hasWarning = !string.IsNullOrEmpty(Task.Warning);
+            if (Task.Status == TransferStatus.Completed)
+            {
+                statusColor = hasWarning ? Theme.Warn : Theme.Success;
+                if (hasWarning) status = (send ? "已发送 · 对方已校验保存" : "已接收 · 校验通过") + " · 有安全提示";
+            }
             else if (Task.Status == TransferStatus.Failed) { statusColor = Theme.Danger; status = string.IsNullOrEmpty(Task.Error) ? status : "失败：" + Task.Error; }
+            else if (Task.Status == TransferStatus.Blocked)
+            {
+                statusColor = Theme.Danger;
+                status = string.IsNullOrEmpty(Task.StatusText) ? "已拦截 · 疑似病毒或恶意软件" : Task.StatusText;
+                if (!string.IsNullOrEmpty(Task.Error)) status += "：" + Task.Error;
+            }
             else if (Task.Status == TransferStatus.Declined) { statusColor = Theme.Warn; }
             else if (Task.Status == TransferStatus.Cancelled) { statusColor = Theme.TextMuted; }
             else if (Task.Status == TransferStatus.Verifying) { statusColor = Theme.Accent; status = "正在校验文件完整性…"; }
+            else if (Task.Status == TransferStatus.Scanning) { statusColor = Theme.Accent; status = string.IsNullOrEmpty(Task.StatusText) ? "正在安全检查…" : Task.StatusText; }
+            else if (hasWarning) { statusColor = Theme.Warn; status = string.IsNullOrEmpty(status) ? "有安全提示" : status + " · 有安全提示"; }
             statusColor = alphaBlend(statusColor, 0.92);
 
             string sizeText = "";
@@ -382,7 +396,7 @@ namespace LanDrop
             }
             if (Task.Status == TransferStatus.Completed && !string.IsNullOrEmpty(Task.SavedTo))
             {
-                using (SolidBrush b = new SolidBrush(Theme.TextMuted)) g.DrawString(status, Theme.FontTiny, b, new PointF(barX, Theme.S(72)));
+                using (SolidBrush b = new SolidBrush(hasWarning ? Theme.Warn : Theme.TextMuted)) g.DrawString(status, Theme.FontTiny, b, new PointF(barX, Theme.S(72)));
                 string saved = (send ? "源文件：" : "已保存到 ") + Theme.ShortenPath(Task.SavedTo, 28);
                 Rectangle sr = new Rectangle(barX, Theme.S(72), barW, Theme.S(18));
                 Theme.DrawTextEllipsis(g, saved, Theme.FontTiny, Theme.TextSecondary, sr, StringAlignment.Far);

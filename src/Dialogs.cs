@@ -155,6 +155,8 @@ namespace LanDrop
         private CardPanel _card, _pathCard;
         private Label _titleLabel, _subLabel, _fileTitle, _fileMeta, _fileExtra, _hint, _saveLabel;
         private Color _cardBg;
+        private SafetyReport _nameReport;
+        private ToolTip _warningTip;
 
         public IncomingDecision Decision { get; private set; }
 
@@ -163,6 +165,9 @@ namespace LanDrop
             _incoming = incoming;
             _downloadDir = defaultDir;
             Offer offer = incoming.Offer;
+            _nameReport = FileSafety.InspectOfferNames(offer);
+            bool hasWarning = _nameReport.HasFindings;
+            int shift = hasWarning ? Theme.S(78) : 0;
             Font = Theme.FontBody;
             Text = "收到文件 · 闪传";
             BackColor = Theme.Bg;
@@ -173,7 +178,7 @@ namespace LanDrop
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
             KeyPreview = true;
-            ClientSize = new Size(Theme.S(540), Theme.S(452));
+            ClientSize = new Size(Theme.S(540), Theme.S(452) + shift);
             AutoScaleMode = AutoScaleMode.None;
 
             string sender = string.IsNullOrWhiteSpace(offer.SenderName) ? "未知设备" : offer.SenderName;
@@ -196,6 +201,44 @@ namespace LanDrop
             _card.Location = new Point(Theme.S(24), Theme.S(102));
             _card.Size = new Size(Theme.S(492), Theme.S(134));
             Controls.Add(_card);
+
+            if (hasWarning)
+            {
+                bool dangerous = _nameReport.Level >= RiskLevel.Dangerous;
+                CardPanel warnCard = new CardPanel();
+                warnCard.Fill = dangerous ? Theme.DangerSoft : Color.FromArgb(255, 246, 230);
+                warnCard.Border = dangerous ? Color.FromArgb(246, 198, 198) : Color.FromArgb(244, 218, 173);
+                warnCard.Radius = 10;
+                warnCard.Location = new Point(Theme.S(24), Theme.S(248));
+                warnCard.Size = new Size(Theme.S(492), Theme.S(66));
+                Controls.Add(warnCard);
+
+                Label warnTitle = new Label();
+                warnTitle.Text = dangerous ? "安全提示：此文件可能是可执行程序或高风险文件" : "安全提示：此文件需要谨慎打开";
+                warnTitle.Font = Theme.FontSmallBold;
+                warnTitle.ForeColor = dangerous ? Theme.Danger : Theme.Warn;
+                warnTitle.AutoSize = false;
+                warnTitle.AutoEllipsis = true;
+                warnTitle.BackColor = Color.Transparent;
+                warnTitle.Location = new Point(Theme.S(14), Theme.S(9));
+                warnTitle.Size = new Size(Theme.S(464), Theme.S(20));
+                warnCard.Controls.Add(warnTitle);
+
+                Label warnBody = new Label();
+                warnBody.Text = _nameReport.WarningText;
+                warnBody.Font = Theme.FontTiny;
+                warnBody.ForeColor = Theme.TextSecondary;
+                warnBody.AutoSize = false;
+                warnBody.AutoEllipsis = true;
+                warnBody.BackColor = Color.Transparent;
+                warnBody.Location = new Point(Theme.S(14), Theme.S(30));
+                warnBody.Size = new Size(Theme.S(464), Theme.S(30));
+                warnCard.Controls.Add(warnBody);
+
+                _warningTip = new ToolTip();
+                _warningTip.SetToolTip(warnTitle, _nameReport.WarningText);
+                _warningTip.SetToolTip(warnBody, _nameReport.WarningText);
+            }
 
             string title;
             if (offer.IsFolder) title = offer.FolderName;
@@ -244,13 +287,13 @@ namespace LanDrop
             _fileExtra.Size = new Size(Theme.S(448), Theme.S(36));
             _card.Controls.Add(_fileExtra);
 
-            _saveLabel = MakeLabel("保存到", Theme.FontSmallBold, Theme.TextSecondary, 28, 248, 200, 20);
+            _saveLabel = MakeLabel("保存到", Theme.FontSmallBold, Theme.TextSecondary, 28, 248 + shift, 200, 20);
 
             _pathCard = new CardPanel();
             _pathCard.Fill = Color.White;
             _pathCard.Border = Theme.CardBorder;
             _pathCard.Radius = 10;
-            _pathCard.Location = new Point(Theme.S(24), Theme.S(274));
+            _pathCard.Location = new Point(Theme.S(24), Theme.S(274) + shift);
             _pathCard.Size = new Size(Theme.S(492), Theme.S(46));
             Controls.Add(_pathCard);
 
@@ -271,18 +314,22 @@ namespace LanDrop
             _changeBtn.Click += delegate { ChangeFolder(); };
             _pathCard.Controls.Add(_changeBtn);
 
-            _hint = MakeLabel("重名文件不会覆盖，会自动添加 (2)、(3) 等序号。单次最多接收 1 GB。", Theme.FontTiny, Theme.TextMuted, 28, 330, 480, 20);
+            _hint = MakeLabel("重名文件不会覆盖，会自动添加 (2)、(3) 等序号。单次最多接收 1 GB。", Theme.FontTiny, Theme.TextMuted, 28, 330 + shift, 480, 20);
 
             _declineBtn = new FlatButton("拒绝", FlatButtonStyle.DangerSoft, 100, 42);
             _declineBtn.Font = Theme.FontBodyBold;
-            _declineBtn.Location = new Point(Theme.S(540 - 24 - 100 - 12 - 132), Theme.S(392));
+            _declineBtn.Location = new Point(Theme.S(540 - 24 - 100 - 12 - 132), Theme.S(392) + shift);
             _declineBtn.Click += delegate { Finish(false, null); };
             Controls.Add(_declineBtn);
 
             _acceptBtn = new FlatButton("接收", FlatButtonStyle.Primary, 132, 42);
             _acceptBtn.Font = Theme.FontBodyBold;
-            _acceptBtn.Location = new Point(Theme.S(540 - 24 - 132), Theme.S(392));
-            _acceptBtn.Click += delegate { Finish(true, _downloadDir); };
+            _acceptBtn.Location = new Point(Theme.S(540 - 24 - 132), Theme.S(392) + shift);
+            _acceptBtn.Click += delegate
+            {
+                if (!ConfirmSafety()) return;
+                Finish(true, _downloadDir);
+            };
             Controls.Add(_acceptBtn);
 
             FormClosing += delegate(object s, FormClosingEventArgs e)
@@ -331,6 +378,15 @@ namespace LanDrop
                     _dirLabel.Text = _downloadDir;
                 }
             }
+        }
+
+        private bool ConfirmSafety()
+        {
+            if (_nameReport == null || !_nameReport.HasFindings) return true;
+            bool dangerous = _nameReport.Level >= RiskLevel.Dangerous;
+            string prompt = (dangerous ? "该文件存在较高安全风险：" : "该文件需要谨慎处理：") + "\r\n\r\n" + _nameReport.WarningText +
+                            "\r\n\r\n如果不是你信任的人发送，建议点击「否」拒绝接收。确定仍要接收吗？";
+            return MessageBox.Show(this, prompt, "安全提示 · 闪传", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 
         private void Finish(bool accept, string dir)

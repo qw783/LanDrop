@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Security;
@@ -381,6 +382,7 @@ internal static partial class TestRunner
         TestRawSenderTruncatedSource();
         TestRetry();
         TestSecurityHardening();
+        TestFileSafety();
     }
 
     private static void TestSecurityHardening()
@@ -499,6 +501,207 @@ internal static partial class TestRunner
         Check(!File.Exists(AppPaths.ConfigFile + ".tmp"), "no temp config file left behind");
         AppPaths.Initialize(Path.Combine(_root, "dataB"));
     }
+
+    private static void TestFileSafety()
+    {
+        Console.WriteLine("== file safety: name heuristics and config");
+        Check(new AppConfig().ScanWithDefender, "ScanWithDefender defaults to on");
+        AppPaths.Initialize(Path.Combine(_root, "dataSafetyCfg"));
+        AppConfig sc = new AppConfig();
+        sc.DeviceName = "SafetyCfg";
+        sc.DownloadDir = _dirA;
+        sc.ScanWithDefender = false;
+        sc.Save();
+        Check(!AppConfig.Load().ScanWithDefender, "ScanWithDefender=false is persisted");
+        AppPaths.Initialize(Path.Combine(_root, "dataB"));
+
+        string reason;
+        RiskLevel lv = FileSafety.ClassifyName("a.exe", out reason);
+        Check(lv == RiskLevel.Dangerous && reason.IndexOf("可执行") >= 0, "a.exe is flagged dangerous (" + reason + ")");
+        lv = FileSafety.ClassifyName("发票.pdf.exe", out reason);
+        Check(lv == RiskLevel.Dangerous && reason.IndexOf("双扩展名") >= 0, "发票.pdf.exe is flagged as double-extension disguise (" + reason + ")");
+        lv = FileSafety.ClassifyName("报告.docx", out reason);
+        Check(lv == RiskLevel.None, "报告.docx has no name warning");
+        lv = FileSafety.ClassifyName("报告.docm", out reason);
+        Check(lv == RiskLevel.Caution && reason.IndexOf("宏") >= 0, "报告.docm is flagged caution for macros (" + reason + ")");
+        lv = FileSafety.ClassifyName("资料.zip", out reason);
+        Check(lv == RiskLevel.Caution && reason.IndexOf("压缩包") >= 0, "资料.zip is flagged caution (" + reason + ")");
+        lv = FileSafety.ClassifyName("a.lnk", out reason);
+        Check(lv == RiskLevel.Dangerous && reason.IndexOf("快捷方式") >= 0, "a.lnk is flagged as shortcut (" + reason + ")");
+        lv = FileSafety.ClassifyName("ev\u202Eil.exe", out reason);
+        Check(lv == RiskLevel.Dangerous && reason.IndexOf("方向控制") >= 0, "RLO in file name is flagged (" + reason + ")");
+        lv = FileSafety.ClassifyName("docs/photo.jpg", out reason);
+        Check(lv == RiskLevel.None, "photo.jpg has no name warning");
+        Check(!FileSafety.ContainsBidiControl("ok") && FileSafety.ContainsBidiControl("a\u202Eb") && !FileSafety.ContainsBidiControl(null),
+            "ContainsBidiControl detects U+202E only and tolerates null");
+        string normalized, error;
+        Check(!LanDropService.TryNormalizeRelativePath("ev\u202Eil.exe", false, out normalized, out error) && error.IndexOf("方向控制") >= 0,
+            "TryNormalizeRelativePath rejects bidi control characters (" + error + ")");
+
+        Offer nameOffer = new Offer();
+        nameOffer.Files.Add(new OfferFile { Path = "a.exe", Size = 1 });
+        nameOffer.Files.Add(new OfferFile { Path = "docs\\report.docx", Size = 1 });
+        nameOffer.Files.Add(new OfferFile { Path = "docs\\run.bat", Size = 1 });
+        SafetyReport nameReport = FileSafety.InspectOfferNames(nameOffer);
+        Check(nameReport.HasFindings && nameReport.Level == RiskLevel.Dangerous && nameReport.TotalFindings == 2,
+            "InspectOfferNames collects findings for the offer (" + nameReport.TotalFindings + ")");
+        Check(nameReport.WarningText.IndexOf("a.exe") >= 0 && nameReport.WarningText.IndexOf("run.bat") >= 0,
+            "WarningText lists short names: " + nameReport.WarningText);
+
+        Console.WriteLine("== file safety: content inspection");
+        string safetyDir = Path.Combine(_srcV2, "safety");
+        Directory.CreateDirectory(safetyDir);
+        byte[] mz = new byte[4096];
+        byte[] pat = Pattern(4094, 77);
+        mz[0] = (byte)'M';
+        mz[1] = (byte)'Z';
+        Array.Copy(pat, 0, mz, 2, pat.Length);
+        string fakePdf = Path.Combine(safetyDir, "fake.pdf");
+        WriteBytes(fakePdf, mz);
+
+        SafetyReport r = FileSafety.InspectFileContent(fakePdf, "fake.pdf");
+        Check(r.Level == RiskLevel.Dangerous && r.Findings.Any(f => f.Reason.IndexOf("PE") >= 0 && f.Reason.IndexOf(".pdf") >= 0),
+            "MZ content with .pdf extension is flagged as disguised PE (" + r.WarningText + ")");
+        string exeAsExe = Path.Combine(safetyDir, "tool.exe");
+        WriteBytes(exeAsExe, mz);
+        r = FileSafety.InspectFileContent(exeAsExe, "tool.exe");
+        Check(!r.HasFindings, "MZ content with .exe extension is not flagged as disguised (" + r.WarningText + ")");
+
+        string bundleZip = Path.Combine(safetyDir, "bundle.zip");
+        MakeZip(bundleZip, "readme.txt", "invoice.pdf.exe");
+        r = FileSafety.InspectFileContent(bundleZip, "bundle.zip");
+        Check(r.Level == RiskLevel.Dangerous && r.Findings.Any(f => f.Reason.IndexOf("压缩包内藏有可执行文件") >= 0 && f.Reason.IndexOf("invoice.pdf.exe") >= 0),
+            "zip containing invoice.pdf.exe is flagged dangerous (" + r.WarningText + ")");
+        string plainZip = Path.Combine(safetyDir, "plain.zip");
+        MakeZip(plainZip, "a.txt", "docs/b.txt");
+        r = FileSafety.InspectFileContent(plainZip, "plain.zip");
+        Check(!r.HasFindings, "zip with only text files has no content findings (" + r.WarningText + ")");
+
+        string docxPath = Path.Combine(safetyDir, "x.docx");
+        MakeZip(docxPath, "word/document.xml", "word/vbaProject.bin");
+        r = FileSafety.InspectFileContent(docxPath, "x.docx");
+        Check(r.Level == RiskLevel.Dangerous && r.Findings.Any(f => f.Reason.IndexOf("VBA") >= 0),
+            "docx containing vbaProject.bin is flagged dangerous (" + r.WarningText + ")");
+        string docmPath = Path.Combine(safetyDir, "x.docm");
+        MakeZip(docmPath, "word/document.xml", "word/vbaProject.bin");
+        r = FileSafety.InspectFileContent(docmPath, "x.docm");
+        Check(r.Level == RiskLevel.Caution && r.Findings.Any(f => f.Reason.IndexOf("VBA") >= 0),
+            "docm containing vbaProject.bin is flagged caution (" + r.WarningText + ")");
+
+        string batPath = Path.Combine(safetyDir, "run.bat");
+        File.WriteAllText(batPath, "@echo off\r\necho hello\r\n");
+        r = FileSafety.InspectFileContent(batPath, "run.bat");
+        Check(!r.HasFindings, "plain text run.bat has no content findings (" + r.WarningText + ")");
+
+        Console.WriteLine("== file safety: signature and Defender helpers");
+        Check(FileSafety.CheckAuthenticode(batPath) == AuthenticodeStatus.NotPe, "CheckAuthenticode returns NotPe for a text file");
+        AuthenticodeStatus sig = FileSafety.CheckAuthenticode(fakePdf);
+        Check(sig != AuthenticodeStatus.Valid && sig != AuthenticodeStatus.NotPe, "CheckAuthenticode does not trust a corrupt MZ file (" + sig + ")");
+        string defender = FileSafety.FindDefender();
+        Console.WriteLine("  info: MpCmdRun.exe = " + (defender ?? "not found"));
+        Check(FileSafety.ScanWithDefender(null, batPath, 1000) == DefenderScanResult.Unavailable, "ScanWithDefender(null) reports Unavailable");
+        Check(FileSafety.ScanWithDefender(Path.Combine(safetyDir, "missing-mpcmdrun.exe"), batPath, 1000) == DefenderScanResult.Unavailable, "ScanWithDefender(missing path) reports Unavailable");
+        Check(FileSafety.InterpretDefenderResult(2, "CmdTool: Failed with hr = 0x80004005. Check log") == DefenderScanResult.Unavailable, "Defender hr failure is Unavailable, not a threat");
+        Check(FileSafety.InterpretDefenderResult(2, "CmdTool: Failed with hr = 0x80070005") == DefenderScanResult.Unavailable, "Defender hr failure wins even with exit code 2");
+        Check(FileSafety.InterpretDefenderResult(0, "Scan starting...\r\nScan finished.\r\n") == DefenderScanResult.Clean, "Defender exit 0 is Clean");
+        Check(FileSafety.InterpretDefenderResult(2, "Scanning ... found Virus:DOS/EICAR_Test_File") == DefenderScanResult.Threat, "Defender exit 2 with threat marker is Threat");
+        Check(FileSafety.InterpretDefenderResult(2, "Scan finished.") == DefenderScanResult.Failed, "Defender exit 2 without threat marker is Failed");
+        Check(FileSafety.InterpretDefenderResult(1, "") == DefenderScanResult.Failed, "Defender exit 1 is Failed");
+
+        SafetyReport cleanReport = new SafetyReport();
+        string cleanBlock = FileSafety.ScanReceivedFiles(new List<string> { batPath }, new List<string> { "run.bat" }, cleanReport, false, CancellationToken.None);
+        Check(cleanBlock == null && cleanReport.Level == RiskLevel.None, "ScanReceivedFiles without Defender passes a clean text file");
+        SafetyReport blockedReport = new SafetyReport();
+        string blockedReason = FileSafety.ScanReceivedFiles(new List<string> { fakePdf }, new List<string> { "fake.pdf" }, blockedReport, false, CancellationToken.None);
+        Check(blockedReason != null && blockedReason.IndexOf("fake.pdf") >= 0 && blockedReason.IndexOf("PE") >= 0,
+            "ScanReceivedFiles returns a block reason for disguised PE: " + blockedReason);
+        SafetyReport blockedAll = new SafetyReport();
+        string firstBlock = FileSafety.ScanReceivedFiles(new List<string> { batPath, fakePdf, plainZip }, new List<string> { "run.bat", "fake.pdf", "plain.zip" }, blockedAll, false, CancellationToken.None);
+        Check(firstBlock != null && firstBlock.IndexOf("PE") >= 0 && blockedAll.Findings.Count <= SafetyReport.MaxFindingsKept,
+            "ScanReceivedFiles stops at the first dangerous file and keeps findings capped");
+        SafetyReport liveReport = new SafetyReport();
+        string liveBlock = FileSafety.ScanReceivedFiles(new List<string> { batPath }, new List<string> { "run.bat" }, liveReport, true, CancellationToken.None);
+        Console.WriteLine("  info: live Defender scan on a text file: block=" + (liveBlock ?? "none") + " notes=[" + liveReport.NotesText + "]");
+        Check(liveBlock == null, "ScanReceivedFiles with Defender enabled never blocks a harmless text file");
+
+        Console.WriteLine("== file safety: blocked transfer end to end");
+        SetBAccept();
+        string blockName = "fake.pdf";
+        if (File.Exists(Path.Combine(_dirB, blockName))) File.Delete(Path.Combine(_dirB, blockName));
+        string lastNotice = null;
+        object noticeLock = new object();
+        Action<string> cap = delegate(string m) { lock (noticeLock) { lastNotice = m; } };
+        _b.Notice += cap;
+        try
+        {
+            TransferTask blockedSend = SendAndWait(MakeOffer("TestA", fakePdf), 20000);
+            Check(blockedSend.Status == TransferStatus.Failed && (blockedSend.Error ?? "").IndexOf("接收方安全检查未通过") >= 0 && blockedSend.Error.IndexOf("已拦截") >= 0,
+                "sender reports the receiver's safety block (" + blockedSend.Status + " " + blockedSend.Error + ")");
+            TransferTask recv = _b.GetTasks().FirstOrDefault(x => x.Direction == TransferDirection.Receive && x.Title == blockName);
+            Check(recv != null && recv.Status == TransferStatus.Blocked, "receiver task is Blocked (" + (recv == null ? "null" : recv.Status.ToString()) + ")");
+            Check(recv != null && recv.StatusText == "已拦截 · 疑似病毒或恶意软件", "blocked task keeps its status text (" + (recv == null ? "" : recv.StatusText) + ")");
+            Check(recv != null && (recv.Error ?? "").IndexOf("PE") >= 0, "blocked task error explains the reason (" + (recv == null ? "" : recv.Error) + ")");
+            Check(recv != null && string.IsNullOrEmpty(recv.Warning), "blocked task has no leftover warning");
+            Check(!File.Exists(Path.Combine(_dirB, blockName)), "blocked file was not committed to the download folder");
+            Check(WaitClean(_dirB, blockName), "blocked transfer leaves no temp files behind");
+            string logNeedle = "recv blocked task=" + (recv == null ? "?" : recv.Id);
+            WaitFor(delegate { return LogLine(logNeedle) != null; }, 3000);
+            string logHit = LogLine(logNeedle);
+            Check(logHit != null && logHit.IndexOf("reason=") >= 0, "log records the blocked transfer and reason (" + (logHit ?? "missing") + ")");
+            bool noticed = WaitFor(delegate { lock (noticeLock) { return lastNotice != null && lastNotice.IndexOf("已拦截来自") >= 0; } }, 2000);
+            Check(noticed, "user is notified about the blocked file (" + (lastNotice ?? "") + ")");
+        }
+        finally { _b.Notice -= cap; }
+
+        string afterName = "after-block.bin";
+        byte[] afterData = Pattern(120 * 1024 + 9, 79);
+        string afterPath = Path.Combine(safetyDir, afterName);
+        WriteBytes(afterPath, afterData);
+        TransferTask afterBlock = SendAndWait(MakeOffer("TestA", afterPath), 20000);
+        Check(afterBlock.Status == TransferStatus.Completed, "normal transfer works after a blocked one (" + afterBlock.Status + " " + afterBlock.Error + ")");
+        Check(File.Exists(Path.Combine(_dirB, afterName)) && Sha(Path.Combine(_dirB, afterName)) == ShaBytes(afterData), "file after a blocked one arrives intact");
+
+        Console.WriteLine("== file safety: name warnings end to end");
+        string runBat = Path.Combine(safetyDir, "run.bat");
+        File.WriteAllText(runBat, "@echo off\r\necho hello\r\n");
+        TransferTask batSend = SendAndWait(MakeOffer("TestA", runBat), 20000);
+        Check(batSend.Status == TransferStatus.Completed, "plain run.bat is delivered, not blocked (" + batSend.Status + " " + batSend.Error + ")");
+        string batSaved = Path.Combine(_dirB, "run.bat");
+        Check(File.Exists(batSaved) && File.ReadAllText(batSaved) == File.ReadAllText(runBat), "run.bat was saved with the same content");
+        TransferTask batRecv = _b.GetTasks().FirstOrDefault(x => x.Direction == TransferDirection.Receive && x.Title == "run.bat");
+        Check(batRecv != null && batRecv.Status == TransferStatus.Completed, "receiver task for run.bat is Completed");
+        Check(batRecv != null && !string.IsNullOrEmpty(batRecv.Warning) && batRecv.Warning.IndexOf("可执行") >= 0, "run.bat carries a name warning on the receiver (" + (batRecv == null ? "" : batRecv.Warning) + ")");
+        Check(batRecv != null && batRecv.StatusText == "已接收 · 校验通过", "run.bat keeps its normal status text (" + (batRecv == null ? "" : batRecv.StatusText) + ")");
+
+        string arcPath = Path.Combine(safetyDir, "archive.zip");
+        MakeZip(arcPath, "a.txt", "docs/b.txt");
+        TransferTask arcSend = SendAndWait(MakeOffer("TestA", arcPath), 20000);
+        Check(arcSend.Status == TransferStatus.Completed, "innocent archive.zip is delivered, not blocked (" + arcSend.Status + " " + arcSend.Error + ")");
+        TransferTask arcRecv = _b.GetTasks().FirstOrDefault(x => x.Direction == TransferDirection.Receive && x.Title == "archive.zip");
+        Check(arcRecv != null && arcRecv.Status == TransferStatus.Completed && !string.IsNullOrEmpty(arcRecv.Warning) && arcRecv.Warning.IndexOf("压缩包") >= 0,
+            "archive.zip carries an archive warning (" + (arcRecv == null ? "" : arcRecv.Warning) + ")");
+        Check(NoTemp(_dirB), "no temp files left after the safety tests");
+    }
+
+    /// <summary>Creates a minimal zip archive containing the given entry names with tiny content.</summary>
+    private static void MakeZip(string path, params string[] entryNames)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+        using (ZipArchive zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            for (int i = 0; i < entryNames.Length; i++)
+            {
+                ZipArchiveEntry entry = zip.CreateEntry(entryNames[i], CompressionLevel.Optimal);
+                using (Stream es = entry.Open())
+                {
+                    byte[] b = Encoding.UTF8.GetBytes("hello");
+                    es.Write(b, 0, b.Length);
+                }
+            }
+        }
+    }
+
     private static void TestV2Unit()
     {
         Console.WriteLine("== v2 unit: AppLog");

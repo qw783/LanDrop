@@ -60,6 +60,9 @@ namespace LanDrop
         /// <summary>When true, connections from outside the local network are accepted after the access password is verified.</summary>
         public bool AllowRemote { get; set; }
 
+        /// <summary>When true, received temp files are also scanned with Windows Defender (MpCmdRun.exe) when it is available.</summary>
+        public bool ScanWithDefender { get; set; }
+
         /// <summary>Access password required for connections from outside the local network.</summary>
         public string AccessPassword { get; set; }
 
@@ -70,6 +73,7 @@ namespace LanDrop
             ManualPeers = new List<string>();
             AllowRemote = false;
             AccessPassword = null;
+            ScanWithDefender = true;
         }
 
         public static AppConfig Load()
@@ -630,7 +634,7 @@ namespace LanDrop
     }
 
     public enum TransferDirection { Send, Receive }
-    public enum TransferStatus { Queued, WaitingForAcceptance, Connecting, Transferring, Verifying, Completed, Failed, Declined, Cancelled }
+    public enum TransferStatus { Queued, WaitingForAcceptance, Connecting, Transferring, Verifying, Scanning, Completed, Failed, Declined, Cancelled, Blocked }
 
     public class TransferTask
     {
@@ -647,6 +651,9 @@ namespace LanDrop
         public TransferStatus Status { get; set; }
         public string StatusText { get; set; }
         public string Error { get; set; }
+
+        /// <summary>Non-blocking safety warnings for a received batch (dangerous-looking names, macros, unsigned programs, unscanned notes).</summary>
+        public string Warning { get; set; }
         public string SavedTo { get; set; }
         public DateTime CreatedUtc { get; set; }
         public DateTime LastUpdateUtc { get; set; }
@@ -670,6 +677,7 @@ namespace LanDrop
             Title = "";
             StatusText = "";
             Error = "";
+            Warning = "";
             SavedTo = "";
         }
 
@@ -688,7 +696,7 @@ namespace LanDrop
             get
             {
                 return Status == TransferStatus.Queued || Status == TransferStatus.Connecting || Status == TransferStatus.WaitingForAcceptance ||
-                       Status == TransferStatus.Transferring || Status == TransferStatus.Verifying;
+                       Status == TransferStatus.Transferring || Status == TransferStatus.Verifying || Status == TransferStatus.Scanning;
             }
         }
 

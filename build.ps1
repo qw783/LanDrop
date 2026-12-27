@@ -18,7 +18,8 @@ $cscArgs = @(
     ('/win32manifest:' + (Join-Path $root 'app.manifest')),
     ('/out:' + $out),
     '/reference:System.dll', '/reference:System.Core.dll', '/reference:System.Drawing.dll',
-    '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll', '/reference:System.Xml.dll'
+    '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll', '/reference:System.Xml.dll',
+    '/reference:System.IO.Compression.dll'
 ) + $sources
 
 & $csc @cscArgs

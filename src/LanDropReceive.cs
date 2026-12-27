@@ -39,6 +39,7 @@ namespace LanDrop
                 if (seg.EndsWith(".") || seg.EndsWith(" ")) { error = "文件名不能以空格或点结尾：" + seg.Trim(); return false; }
                 foreach (char c in seg)
                 {
+                    if (FileSafety.IsBidiControl(c)) { error = "文件名包含 Unicode 方向控制字符。"; return false; }
                     if (c < 32 || c == 127) { error = "文件名包含控制字符。"; return false; }
                     if ("<>:\"/\\|?*".IndexOf(c) >= 0) { error = "文件名包含非法字符：" + c; return false; }
                 }
@@ -486,6 +487,9 @@ namespace LanDrop
                     }
                     AppLog.Info("recv offer remote=" + remote + " sender=" + offer.SenderName + " files=" + offer.Files.Count + " bytes=" + offer.TotalSize +
                                 " folder=" + offer.IsFolder + " mode=" + (framed ? "framed-data" : "raw-stream"));
+                    SafetyReport nameReport = FileSafety.InspectOfferNames(offer);
+                    if (nameReport.HasFindings)
+                        AppLog.Info("recv safety name warnings remote=" + remote + " sender=" + offer.SenderName + " warnings=" + nameReport.WarningText);
 
                     stage = "confirm";
                     IncomingDecision decision = null;
@@ -548,6 +552,7 @@ namespace LanDrop
                         Title = title,
                         FileCount = offer.Files.Count,
                         TotalBytes = offer.TotalSize,
+                        Warning = nameReport.WarningText,
                         Status = TransferStatus.Transferring,
                         StatusText = "正在接收…"
                     };
@@ -631,6 +636,18 @@ namespace LanDrop
                                 reply = new Result { Ok = false, Error = ioMsg };
                             }
                         }
+                        catch (FileBlockedException ex)
+                        {
+                            string replyText = "接收方安全检查未通过，已拦截：" + ex.Reason;
+                            task.Status = TransferStatus.Blocked;
+                            task.StatusText = "已拦截 · 疑似病毒或恶意软件";
+                            task.Error = ex.Reason;
+                            task.BytesPerSecond = 0;
+                            task.LastUpdateUtc = DateTime.UtcNow;
+                            RaiseTaskChanged(task);
+                            RaiseNotice("已拦截来自「" + task.PeerName + "」的文件：" + ex.Reason);
+                            reply = new Result { Ok = false, Error = replyText };
+                        }
                         catch (Exception ex)
                         {
                             if (linked.IsCancellationRequested) CancelTaskInternal(task);
@@ -652,7 +669,7 @@ namespace LanDrop
             catch (Exception ex)
             {
                 AppLog.Error("recv connection failure remote=" + remote + " task=" + (task == null ? "-" : task.Id) + " stage=" + stage, ex);
-                if (task != null && task.Status != TransferStatus.Completed)
+                if (task != null && task.Status != TransferStatus.Completed && task.Status != TransferStatus.Blocked)
                 {
                     if ((task.Cts != null && task.Cts.IsCancellationRequested) || _stopCts.IsCancellationRequested) CancelTaskInternal(task);
                     else FailTask(task, "接收失败：" + ex.Message);
@@ -750,7 +767,44 @@ namespace LanDrop
                 if (string.IsNullOrEmpty(digest.Sha256) || !string.Equals(digest.Sha256, rf.ActualSha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("文件校验失败（内容不完整或已损坏）：" + rf.RelativePath);
             }
+
+            // Safety inspection runs on the verified temporary files, before anything is committed to disk.
+            ct.ThrowIfCancellationRequested();
+            ChangeStatus(task, TransferStatus.Scanning, "正在安全检查…");
+            List<string> tempPaths = new List<string>();
+            List<string> relativePaths = new List<string>();
+            for (int i = 0; i < plan.Files.Count; i++)
+            {
+                tempPaths.Add(plan.Files[i].TempPath);
+                relativePaths.Add(plan.Files[i].RelativePath);
+            }
+            SafetyReport contentReport = new SafetyReport();
+            string blockReason = FileSafety.ScanReceivedFiles(tempPaths, relativePaths, contentReport, _config.ScanWithDefender, ct);
+            if (!string.IsNullOrEmpty(contentReport.NotesText))
+                AppLog.Info("recv safety notes task=" + task.Id + " notes=" + contentReport.NotesText);
+            if (!string.IsNullOrEmpty(blockReason))
+            {
+                AppLog.Warn("recv blocked task=" + task.Id + " reason=" + blockReason);
+                throw new FileBlockedException(blockReason);
+            }
+            if (contentReport.HasFindings)
+            {
+                string merged = CombineWarnings(task.Warning, contentReport.WarningText);
+                if (!string.IsNullOrEmpty(merged))
+                {
+                    task.Warning = merged;
+                    task.LastUpdateUtc = DateTime.UtcNow;
+                    RaiseTaskChanged(task);
+                }
+            }
             CommitPlan(plan);
+        }
+
+        private static string CombineWarnings(string existing, string added)
+        {
+            if (string.IsNullOrEmpty(existing)) return added ?? "";
+            if (string.IsNullOrEmpty(added) || existing.IndexOf(added, StringComparison.Ordinal) >= 0) return existing;
+            return existing + "；" + added;
         }
     }
 }
