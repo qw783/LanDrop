@@ -1,0 +1,10 @@
+# 构建与测试临时产物
+obj/
+tests/*.exe
+tests/*.pdb
+*.user
+*.log
+
+# 编辑器 / 系统文件
+.vs/
+Thumbs.db
