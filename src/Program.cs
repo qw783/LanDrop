@@ -91,6 +91,21 @@ namespace LanDrop
                     service.Start();
                     using (MainForm form = new MainForm(service, config))
                     {
+                        // Daily startup disclaimer: shown once per local calendar day, after the main window appears.
+                        // Closing it in any way (button, Esc, Enter, X) counts as acknowledgement for that day.
+                        if (config.NeedsDisclaimer(DateTime.Now))
+                        {
+                            form.Shown += delegate
+                            {
+                                try
+                                {
+                                    using (DisclaimerDialog d = new DisclaimerDialog()) d.ShowDialog(form);
+                                    config.MarkDisclaimerShown(DateTime.Now);
+                                    AppLog.Info("startup disclaimer acknowledged date=" + config.DisclaimerDate);
+                                }
+                                catch (Exception ex) { AppLog.Error("startup disclaimer failed", ex); }
+                            };
+                        }
                         Application.Run(form);
                     }
                 }

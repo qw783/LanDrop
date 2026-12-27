@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -66,6 +67,9 @@ namespace LanDrop
         /// <summary>Access password required for connections from outside the local network.</summary>
         public string AccessPassword { get; set; }
 
+        /// <summary>Local date (yyyy-MM-dd) on which the startup disclaimer was last acknowledged; empty when never shown.</summary>
+        public string DisclaimerDate { get; set; }
+
         public AppConfig()
         {
             DeviceName = Environment.MachineName;
@@ -74,6 +78,7 @@ namespace LanDrop
             AllowRemote = false;
             AccessPassword = null;
             ScanWithDefender = true;
+            DisclaimerDate = "";
         }
 
         public static AppConfig Load()
@@ -147,6 +152,25 @@ namespace LanDrop
             }
             string result = sb.ToString().Trim();
             return result.Length == 0 ? Environment.MachineName : result;
+        }
+
+        /// <summary>Formats a local timestamp as the yyyy-MM-dd key used to remember the daily disclaimer.</summary>
+        public static string LocalDateKey(DateTime time)
+        {
+            return time.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>True when the startup disclaimer has not been acknowledged on the local calendar day of <paramref name="now"/>.</summary>
+        public bool NeedsDisclaimer(DateTime now)
+        {
+            return !string.Equals(DisclaimerDate ?? "", LocalDateKey(now), StringComparison.Ordinal);
+        }
+
+        /// <summary>Remembers that the disclaimer was acknowledged on the local calendar day of <paramref name="now"/> and saves the config.</summary>
+        public void MarkDisclaimerShown(DateTime now)
+        {
+            DisclaimerDate = LocalDateKey(now);
+            Save();
         }
 
         public void Save()

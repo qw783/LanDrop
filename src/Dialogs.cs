@@ -416,6 +416,123 @@ namespace LanDrop
     }
 
     /// <summary>
+    /// Startup disclaimer shown once per local calendar day before the main window is used. Closing it in any
+    /// way (button, Esc, Enter, title bar X) counts as acknowledgement; Program.Main records the date.
+    /// </summary>
+    public class DisclaimerDialog : Form
+    {
+        public const string BodyText =
+            "1. 本软件按「现状」免费提供，不作任何明示或暗示的担保。\r\n" +
+            "2. 请仅与你信任的设备互传文件，并对发送、接收和打开的内容自行负责；不得传播违法违规或侵害他人权益的信息。\r\n" +
+            "3. 「文件安全检查」仅依据文件名、内容特征和 Windows Defender 做辅助提示，不能替代杀毒软件，也无法保证识别全部恶意文件。\r\n" +
+            "4. 因使用或无法使用本软件导致的文件损坏、数据丢失、隐私泄露或其他损失，作者不承担责任。\r\n" +
+            "5. 继续使用即表示你已阅读并同意上述内容。源码与开源许可见 github.com/qw783/LanDrop。";
+
+        public DisclaimerDialog()
+        {
+            Font = Theme.FontBody;
+            Text = "免责声明 · 闪传";
+            BackColor = Theme.Bg;
+            ForeColor = Theme.TextPrimary;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            KeyPreview = true;
+            AutoScaleMode = AutoScaleMode.None;
+
+            int cardW = Theme.S(512);
+            int textW = cardW - Theme.S(44);
+            int textH = TextRenderer.MeasureText(BodyText, Theme.FontSmall, new Size(textW, 4000), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height + Theme.S(6);
+            int cardH = textH + Theme.S(36);
+            int cardY = Theme.S(106);
+            int clientW = Theme.S(560);
+            ClientSize = new Size(clientW, cardY + cardH + Theme.S(12 + 18 + 18 + 42 + 24));
+
+            Label title = new Label();
+            title.Text = "免责声明";
+            title.Font = Theme.FontBig;
+            title.ForeColor = Theme.TextPrimary;
+            title.AutoSize = false;
+            title.AutoEllipsis = true;
+            title.BackColor = Color.Transparent;
+            title.Location = new Point(Theme.S(104), Theme.S(26));
+            title.Size = new Size(Theme.S(420), Theme.S(30));
+            Controls.Add(title);
+
+            Label sub = new Label();
+            sub.Text = "请在使用前阅读以下内容，关闭本窗口即表示你已知晓。";
+            sub.Font = Theme.FontSmall;
+            sub.ForeColor = Theme.TextSecondary;
+            sub.AutoSize = false;
+            sub.AutoEllipsis = true;
+            sub.BackColor = Color.Transparent;
+            sub.Location = new Point(Theme.S(104), Theme.S(58));
+            sub.Size = new Size(Theme.S(420), Theme.S(22));
+            Controls.Add(sub);
+
+            CardPanel card = new CardPanel();
+            card.Fill = Color.White;
+            card.Border = Theme.CardBorder;
+            card.Radius = 14;
+            card.Location = new Point(Theme.S(24), cardY);
+            card.Size = new Size(cardW, cardH);
+            Controls.Add(card);
+
+            Label body = new Label();
+            body.Text = BodyText;
+            body.Font = Theme.FontSmall;
+            body.ForeColor = Theme.TextSecondary;
+            body.AutoSize = false;
+            body.AutoEllipsis = false;
+            body.BackColor = Color.Transparent;
+            body.Location = new Point(Theme.S(22), Theme.S(18));
+            body.Size = new Size(textW, textH);
+            card.Controls.Add(body);
+
+            Label note = new Label();
+            note.Text = "此提示每天首次打开软件时显示一次。";
+            note.Font = Theme.FontTiny;
+            note.ForeColor = Theme.TextMuted;
+            note.AutoSize = false;
+            note.AutoEllipsis = true;
+            note.BackColor = Color.Transparent;
+            note.Location = new Point(Theme.S(28), cardY + cardH + Theme.S(12));
+            note.Size = new Size(Theme.S(330), Theme.S(18));
+            Controls.Add(note);
+
+            FlatButton ok = new FlatButton("我已知晓并继续", FlatButtonStyle.Primary, 156, 42);
+            ok.Font = Theme.FontBodyBold;
+            ok.Location = new Point(clientW - Theme.S(24 + 156), cardY + cardH + Theme.S(12 + 18 + 18));
+            ok.Click += delegate { Close(); };
+            Controls.Add(ok);
+            Shown += delegate { ok.Focus(); };
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            Theme.HighQuality(g);
+            RectangleF ic = new RectangleF(Theme.S(28), Theme.S(26), Theme.S(56), Theme.S(56));
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 244, 226))) g.FillEllipse(b, ic);
+            using (Font gf = new Font("Segoe UI Symbol", 17f, FontStyle.Bold))
+                Theme.DrawTextCenter(g, "!", gf, Theme.Warn, Rectangle.Round(ic));
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                Close();
+            }
+        }
+    }
+
+    /// <summary>
     /// "Remote access" dialog: turns AllowRemote on/off, asks RemoteAccessManager (UPnP) for a port mapping
     /// on a worker thread, and shows the shareable address + access password.
     /// </summary>

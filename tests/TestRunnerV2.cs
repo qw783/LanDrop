@@ -383,6 +383,7 @@ internal static partial class TestRunner
         TestRetry();
         TestSecurityHardening();
         TestFileSafety();
+        TestDisclaimer();
     }
 
     private static void TestSecurityHardening()
@@ -681,6 +682,65 @@ internal static partial class TestRunner
         Check(arcRecv != null && arcRecv.Status == TransferStatus.Completed && !string.IsNullOrEmpty(arcRecv.Warning) && arcRecv.Warning.IndexOf("压缩包") >= 0,
             "archive.zip carries an archive warning (" + (arcRecv == null ? "" : arcRecv.Warning) + ")");
         Check(NoTemp(_dirB), "no temp files left after the safety tests");
+    }
+
+    private static void TestDisclaimer()
+    {
+        Console.WriteLine("== disclaimer: once per local calendar day");
+        AppPaths.Initialize(Path.Combine(_root, "dataDisclaimerCfg"));
+        DateTime noon = new DateTime(2026, 12, 27, 12, 0, 0, DateTimeKind.Local);
+
+        AppConfig fresh = new AppConfig();
+        Check(fresh.DisclaimerDate == "", "new config has no disclaimer date");
+        Check(fresh.NeedsDisclaimer(noon), "fresh config needs the disclaimer on any day");
+        Check(fresh.NeedsDisclaimer(new DateTime(2026, 12, 27, 0, 0, 0, DateTimeKind.Local)), "fresh config needs the disclaimer at midnight");
+
+        AppConfig dc = new AppConfig();
+        dc.DeviceName = "DisclaimerCfg";
+        dc.DownloadDir = _dirA;
+        dc.ScanWithDefender = false;
+        dc.Save();
+        Check(AppConfig.Load().NeedsDisclaimer(noon), "saved config without a disclaimer date still needs the disclaimer");
+
+        dc.MarkDisclaimerShown(noon);
+        Check(dc.DisclaimerDate == "2026-12-27", "MarkDisclaimerShown stores the local date key (" + dc.DisclaimerDate + ")");
+        Check(File.Exists(AppPaths.ConfigFile), "MarkDisclaimerShown saves config.json");
+        Check(!dc.NeedsDisclaimer(noon), "same day after acknowledgement does not show the disclaimer again");
+        Check(!dc.NeedsDisclaimer(new DateTime(2026, 12, 27, 23, 59, 59, DateTimeKind.Local)), "same day at 23:59:59 is still acknowledged");
+        Check(dc.NeedsDisclaimer(noon.AddDays(1)), "next day needs the disclaimer again");
+        Check(dc.NeedsDisclaimer(new DateTime(2026, 12, 28, 0, 0, 0, DateTimeKind.Local)), "next day at 00:00 needs the disclaimer again");
+        Check(dc.NeedsDisclaimer(noon.AddDays(-1)), "previous day is not treated as acknowledged");
+        Check(dc.NeedsDisclaimer(noon.AddDays(-30)), "earlier dates are not treated as acknowledged");
+
+        dc.MarkDisclaimerShown(new DateTime(2026, 12, 27, 23, 59, 0, DateTimeKind.Local));
+        Check(dc.DisclaimerDate == "2026-12-27" && dc.NeedsDisclaimer(new DateTime(2026, 12, 28, 0, 1, 0, DateTimeKind.Local)),
+            "crossing midnight (23:59 -> next day 00:01) needs the disclaimer again");
+
+        AppConfig reloaded = AppConfig.Load();
+        Check(reloaded.DisclaimerDate == "2026-12-27", "acknowledged date persists across reload (" + reloaded.DisclaimerDate + ")");
+        Check(!reloaded.NeedsDisclaimer(noon) && reloaded.NeedsDisclaimer(noon.AddDays(1)),
+            "reloaded config only skips the disclaimer on the acknowledged day");
+        AppConfig second = AppConfig.Load();
+        second.MarkDisclaimerShown(new DateTime(2026, 12, 28, 9, 30, 0, DateTimeKind.Local));
+        Check(AppConfig.Load().DisclaimerDate == "2026-12-28" && !AppConfig.Load().NeedsDisclaimer(noon.AddDays(1)),
+            "next day's acknowledgement replaces the stored date");
+
+        AppConfig tampered = AppConfig.Load();
+        tampered.DisclaimerDate = null;
+        Check(tampered.NeedsDisclaimer(noon.AddDays(1)), "null disclaimer date needs the disclaimer");
+        tampered.DisclaimerDate = "28/12/2026";
+        Check(tampered.NeedsDisclaimer(noon.AddDays(1)), "malformed disclaimer date needs the disclaimer");
+        tampered.DisclaimerDate = "2026-12-1";
+        Check(tampered.NeedsDisclaimer(noon.AddDays(1)), "non-padded date key does not match and needs the disclaimer");
+        tampered.DisclaimerDate = "2026-12-01";
+        Check(tampered.NeedsDisclaimer(noon.AddDays(1)), "stale disclaimer date needs the disclaimer");
+
+        string cfgText = File.ReadAllText(AppPaths.ConfigFile, Encoding.UTF8);
+        Check(cfgText.IndexOf("2026-12-28", StringComparison.Ordinal) >= 0, "config.json on disk contains the acknowledged date");
+        Check(DisclaimerDialog.BodyText.IndexOf("不承担责任") >= 0 && DisclaimerDialog.BodyText.IndexOf("不能替代杀毒软件") >= 0 && DisclaimerDialog.BodyText.IndexOf("现状") >= 0,
+            "disclaimer text states warranty, file-safety limits and liability");
+
+        AppPaths.Initialize(Path.Combine(_root, "dataB"));
     }
 
     /// <summary>Creates a minimal zip archive containing the given entry names with tiny content.</summary>
