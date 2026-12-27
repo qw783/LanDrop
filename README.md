@@ -159,5 +159,12 @@ LanDrop/
   build.ps1        构建脚本
   src/             源码（C# 5 / WinForms，无第三方库）
   tests/           测试程序
+  docs/            发布文案与配图
+  CHANGELOG.md     开发日志
+  LICENSE          MIT 许可证
   app.ico, app.manifest
 ```
+
+## 许可证
+
+本项目以 [MIT License](LICENSE) 开源，Copyright (c) 2026 qw783。可自由使用、修改、分发（包括商用），请保留版权声明与许可声明；软件按「现状」提供，不附带任何担保。

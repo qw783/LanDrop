@@ -70,7 +70,7 @@
 
 GitHub：https://github.com/qw783/LanDrop
 
-直接下仓库里的 LanDrop.exe（或 dist/LanDrop.exe）就能用，源码公开，欢迎看代码、提 issue。
+直接下仓库里的 LanDrop.exe（或 dist/LanDrop.exe）就能用，源码以 MIT 协议开源（见仓库 LICENSE），欢迎看代码、提 issue。
 
 **用之前请留意**
 
