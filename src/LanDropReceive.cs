@@ -322,11 +322,13 @@ namespace LanDrop
                 return new AuthResult { Ok = false, Error = "对方未开启外网访问（或不在同一局域网）。" };
             if (_authThrottle.IsLocked(remote))
                 return new AuthResult { Ok = false, Error = "尝试次数过多，请稍后再试。" };
+            // Count the attempt before comparing: parallel connections can then not all slip past the lockout
+            // while the first comparisons are still in flight. A successful login clears the counter again.
+            _authThrottle.RecordFailure(remote);
             string expected = _config.AccessPassword;
             string supplied = RemoteSecurity.CleanPassword(req.Token);
             if (string.IsNullOrEmpty(expected) || supplied.Length == 0 || !RemoteSecurity.FixedTimeEquals(supplied, expected))
             {
-                _authThrottle.RecordFailure(remote);
                 return new AuthResult { Ok = false, Error = "对方要求访问口令，或口令不正确。" };
             }
             _authThrottle.Reset(remote);

@@ -433,6 +433,22 @@ namespace LanDrop
             return uri != null && uri.IsAbsoluteUri && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
         }
 
+        /// <summary>Upper bound for UPnP description / SOAP replies so a hostile LAN device can not balloon memory.</summary>
+        public const int MaxResponseChars = 256 * 1024;
+
+        private static string ReadLimited(StreamReader reader)
+        {
+            StringBuilder sb = new StringBuilder();
+            char[] buf = new char[8192];
+            int n;
+            while ((n = reader.Read(buf, 0, buf.Length)) > 0)
+            {
+                sb.Append(buf, 0, n);
+                if (sb.Length >= MaxResponseChars) { sb.Length = MaxResponseChars; break; }
+            }
+            return sb.ToString();
+        }
+
         private static string HttpRequest(string url, string method, string soapAction, string body, int timeoutMs, string contentType)
         {
             Uri requestUri;
@@ -445,7 +461,8 @@ namespace LanDrop
             req.ReadWriteTimeout = timeoutMs;
             req.Proxy = null;
             req.KeepAlive = false;
-            req.AllowAutoRedirect = true;
+            // No redirects: a gateway (or LAN device) must not be able to bounce the SOAP call or description request elsewhere.
+            req.AllowAutoRedirect = false;
             req.UserAgent = "LanDrop/1.1 UPnP/1.0";
             try
             {
@@ -465,7 +482,7 @@ namespace LanDrop
                 using (Stream stream = resp.GetResponseStream())
                 using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
                 {
-                    return reader.ReadToEnd();
+                    return ReadLimited(reader);
                 }
             }
             catch (WebException ex)
@@ -479,7 +496,7 @@ namespace LanDrop
                         using (Stream stream = errorResp.GetResponseStream())
                         using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
                         {
-                            string errorBody = reader.ReadToEnd();
+                            string errorBody = ReadLimited(reader);
                             int code; string desc;
                             if (TryParseUpnpError(errorBody, out code, out desc))
                                 throw new UpnpException(code, "路由器返回错误 " + code + "：" + desc);
@@ -570,12 +587,16 @@ namespace LanDrop
                     req.ReadWriteTimeout = timeoutMs;
                     req.Proxy = null;
                     req.KeepAlive = false;
+                    req.AllowAutoRedirect = false;
                     req.UserAgent = "LanDrop/1.1";
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     using (Stream stream = resp.GetResponseStream())
                     using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
                     {
-                        string text = reader.ReadToEnd().Trim();
+                        char[] small = new char[512];
+                        int total = 0, read;
+                        while (total < small.Length && (read = reader.Read(small, total, small.Length - total)) > 0) total += read;
+                        string text = new string(small, 0, total).Trim();
                         IPAddress ip;
                         if (IPAddress.TryParse(text, out ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
                         {

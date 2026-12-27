@@ -383,7 +383,7 @@ namespace LanDrop
             if (Task.Status == TransferStatus.Completed && !string.IsNullOrEmpty(Task.SavedTo))
             {
                 using (SolidBrush b = new SolidBrush(Theme.TextMuted)) g.DrawString(status, Theme.FontTiny, b, new PointF(barX, Theme.S(72)));
-                string saved = "已保存到 " + Theme.ShortenPath(Task.SavedTo, 28);
+                string saved = (send ? "源文件：" : "已保存到 ") + Theme.ShortenPath(Task.SavedTo, 28);
                 Rectangle sr = new Rectangle(barX, Theme.S(72), barW, Theme.S(18));
                 Theme.DrawTextEllipsis(g, saved, Theme.FontTiny, Theme.TextSecondary, sr, StringAlignment.Far);
             }

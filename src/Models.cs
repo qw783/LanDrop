@@ -118,6 +118,19 @@ namespace LanDrop
             return AccessPassword;
         }
 
+        /// <summary>
+        /// Remote access is opt-in for the current session only: it is never restored from config.json on the
+        /// next start, so a crash, power loss or killed process can not leave this machine accepting connections
+        /// from outside the local network while the user believes it is off. Returns true when a stale flag was cleared.
+        /// </summary>
+        public bool ClearRemoteAccessOnStartup()
+        {
+            if (!AllowRemote) return false;
+            AllowRemote = false;
+            Save();
+            return true;
+        }
+
         public static string SanitizeDeviceName(string value)
         {
             if (value == null) return Environment.MachineName;
@@ -141,10 +154,36 @@ namespace LanDrop
                 string json = Wire.Json.Serialize(this);
                 string tmp = AppPaths.ConfigFile + ".tmp";
                 File.WriteAllText(tmp, json, new UTF8Encoding(false));
-                if (File.Exists(AppPaths.ConfigFile)) File.Delete(AppPaths.ConfigFile);
+                if (File.Exists(AppPaths.ConfigFile))
+                {
+                    // Atomic replace keeps the old config intact if the process dies mid-write.
+                    try { File.Replace(tmp, AppPaths.ConfigFile, null); return; }
+                    catch { }
+                    File.Delete(AppPaths.ConfigFile);
+                }
                 File.Move(tmp, AppPaths.ConfigFile);
             }
             catch { }
+        }
+    }
+
+    /// <summary>Validation for local paths that are handed to explorer.exe by the UI.</summary>
+    public static class LocalPathSafety
+    {
+        /// <summary>
+        /// True only for a rooted local path with no quotes or control characters. UNC and device paths are
+        /// refused so a path can never trigger an SMB connection or inject extra explorer arguments.
+        /// </summary>
+        public static bool IsSafeLocalPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (path.Length > 2 && ((path[0] == '\\' && path[1] == '\\') || (path[0] == '/' && path[1] == '/'))) return false;
+            foreach (char c in path)
+            {
+                if (c == '"' || c < ' ') return false;
+            }
+            try { return Path.IsPathRooted(path); }
+            catch { return false; }
         }
     }
 

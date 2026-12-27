@@ -380,8 +380,125 @@ internal static partial class TestRunner
         TestFramedTruncatedSource();
         TestRawSenderTruncatedSource();
         TestRetry();
+        TestSecurityHardening();
     }
 
+    private static void TestSecurityHardening()
+    {
+        Console.WriteLine("== security: outgoing tasks never adopt a remote-supplied SavedTo");
+        string name = "hardening.bin";
+        string srcDir = Path.Combine(_srcV2, "hardening");
+        Directory.CreateDirectory(srcDir);
+        string path = Path.Combine(srcDir, name);
+        WriteBytes(path, Pattern(256 * 1024 + 3, 51));
+        SetBAccept();
+        TransferTask sent = SendAndWait(MakeOffer("TestA", path), 15000);
+        Check(sent.Status == TransferStatus.Completed, "hardening send completed (" + sent.Status + " " + sent.Error + ")");
+        Check(string.Equals(sent.SavedTo, srcDir, StringComparison.OrdinalIgnoreCase), "sender SavedTo is the local source folder, not the receiver's path (savedTo=" + sent.SavedTo + ")");
+        Check(!string.Equals(sent.SavedTo, _dirB, StringComparison.OrdinalIgnoreCase), "sender SavedTo is not the receiver download dir");
+        Check(LocalPathSafety.IsSafeLocalPath(sent.SavedTo), "sender SavedTo passes local path validation");
+        TransferTask recv = _b.GetTasks().FirstOrDefault(x => x.Direction == TransferDirection.Receive && x.Title == name);
+        Check(recv != null && string.Equals(recv.SavedTo, _dirB, StringComparison.OrdinalIgnoreCase), "receiver SavedTo stays its own download dir (savedTo=" + (recv == null ? "null" : recv.SavedTo) + ")");
+        Check(recv != null && LocalPathSafety.IsSafeLocalPath(recv.SavedTo), "receiver SavedTo passes local path validation");
+
+        Console.WriteLine("== security: LocalPathSafety (explorer argument injection / UNC / device paths)");
+        string[] badPaths = { null, "", "relative\\dir", "C:\\dl\\evil\" /e,hack", "C:\\dl\\bad\nname", "C:\\dl\\bad\tname", "\\\\attacker\\share\\x", "//attacker/share/x", "\\\\?\\C:\\dl", "." };
+        int badOk = 0; string badSample = "";
+        foreach (string b in badPaths) { if (LocalPathSafety.IsSafeLocalPath(b)) { badOk++; badSample = b; } }
+        Check(badOk == 0, "unsafe paths rejected (" + badOk + " accepted, sample=" + badSample + ")");
+        Check(LocalPathSafety.IsSafeLocalPath("C:\\Users\\me\\Downloads"), "normal drive path accepted");
+        Check(LocalPathSafety.IsSafeLocalPath("D:\\photo 2026\\trip"), "unicode/space path accepted");
+
+        Console.WriteLine("== security: password attempt is counted before it is verified");
+        MethodInfo authMethod = typeof(LanDropService).GetMethod("AuthorizeConnection", BindingFlags.Instance | BindingFlags.NonPublic, null,
+            new Type[] { typeof(Frame), typeof(string), typeof(bool).MakeByRefType(), typeof(AuthRequest).MakeByRefType() }, null);
+        bool savedAllow = _b.Config.AllowRemote; string savedPwd = _b.Config.AccessPassword;
+        string ip = "203.0.113.201"; string ip2 = "203.0.113.202";
+        try
+        {
+            _b.Config.AllowRemote = true;
+            _b.Config.AccessPassword = RemoteSecurity.NormalizePassword("K7M2QX9PAB");
+            _b.AuthThrottle.Reset(ip); _b.AuthThrottle.Reset(ip2);
+            Frame wrong = new Frame { Type = Wire.TypeAuth, Payload = Wire.Serialize(new AuthRequest { Token = "AAAAA-BBBBB", SenderName = "x" }) };
+            Frame ok = new Frame { Type = Wire.TypeAuth, Payload = Wire.Serialize(new AuthRequest { Token = "K7M2-QX9PAB", SenderName = "x" }) };
+            Func<Frame, string, AuthResult> authorize = delegate(Frame fr, string source)
+            {
+                object[] a = new object[] { fr, source, null, null };
+                return (AuthResult)authMethod.Invoke(_b, a);
+            };
+            bool allGood = true;
+            for (int round = 0; round < 3; round++)
+            {
+                for (int i = 0; i < AuthThrottle.MaxFailures - 1; i++) { if (authorize(wrong, ip).Ok) allGood = false; }
+                if (!authorize(ok, ip).Ok) allGood = false;
+                if (_b.AuthThrottle.IsLocked(ip)) allGood = false;
+            }
+            Check(allGood, "4 wrong + 1 correct repeated 3 times: correct login still accepted each time, never locked");
+            for (int i = 0; i < AuthThrottle.MaxFailures; i++) authorize(wrong, ip);
+            Check(_b.AuthThrottle.IsLocked(ip) && !authorize(ok, ip).Ok, "5 consecutive wrong attempts lock the IP");
+
+            const int burst = 20;
+            ManualResetEventSlim gate = new ManualResetEventSlim(false);
+            List<Thread> threads = new List<Thread>();
+            for (int i = 0; i < burst; i++)
+            {
+                Thread th = new Thread(delegate() { gate.Wait(); try { authorize(wrong, ip2); } catch { } });
+                th.IsBackground = true; th.Start(); threads.Add(th);
+            }
+            gate.Set();
+            foreach (Thread th in threads) th.Join(5000);
+            Check(_b.AuthThrottle.IsLocked(ip2) && !authorize(ok, ip2).Ok, "parallel wrong-password burst ends locked (" + burst + " concurrent attempts)");
+        }
+        finally
+        {
+            _b.Config.AllowRemote = savedAllow;
+            _b.Config.AccessPassword = savedPwd;
+            _b.AuthThrottle.Reset(ip); _b.AuthThrottle.Reset(ip2);
+        }
+
+        Console.WriteLine("== security: incoming connection cap");
+        Check(LanDropService.MaxIncomingConnections == 64, "incoming connection cap is 64");
+        List<TcpClient> idle = new List<TcpClient>();
+        for (int i = 0; i < LanDropService.MaxIncomingConnections + 8; i++)
+        {
+            TcpClient c = new TcpClient();
+            try { c.Connect("127.0.0.1", _b.TransferPort); idle.Add(c); }
+            catch { try { c.Close(); } catch { } }
+        }
+        Check(idle.Count >= LanDropService.MaxIncomingConnections + 8, "opened " + idle.Count + " idle connections (TLS handshake never starts)");
+        Thread.Sleep(400);
+        foreach (TcpClient c in idle) { try { c.Close(); } catch { } }
+        FieldInfo connField = typeof(LanDropService).GetField("_incomingConnections", BindingFlags.Instance | BindingFlags.NonPublic);
+        bool drained = WaitFor(delegate { return connField != null && (int)connField.GetValue(_b) == 0; }, 8000);
+        Check(drained, "incoming connection counter returns to 0 after burst clients close (value=" + (connField == null ? "n/a" : Convert.ToString(connField.GetValue(_b))) + ")");
+        string capName = "cap-after.bin";
+        string capPath = Path.Combine(_srcV2, capName);
+        WriteBytes(capPath, Pattern(64 * 1024 + 1, 53));
+        TransferTask after = SendAndWait(MakeOffer("TestA", capPath), 15000);
+        Check(after.Status == TransferStatus.Completed, "service still accepts a normal transfer after an idle-connection burst (" + after.Status + " " + after.Error + ")");
+
+        Console.WriteLine("== security: remote access is off after every restart");
+        AppPaths.Initialize(Path.Combine(_root, "dataCfg"));
+        AppConfig cfg = new AppConfig();
+        cfg.DeviceName = "CfgTest";
+        cfg.DownloadDir = _dirA;
+        cfg.AllowRemote = true;
+        cfg.AccessPassword = RemoteSecurity.NormalizePassword("K7M2QX9PAB");
+        cfg.Save();
+        AppConfig reloaded = AppConfig.Load();
+        Check(reloaded.AllowRemote, "AllowRemote is persisted while running");
+        Check(reloaded.ClearRemoteAccessOnStartup(), "stale AllowRemote flag is reported and cleared on startup");
+        Check(!reloaded.AllowRemote, "AllowRemote is false after startup reset");
+        Check(!AppConfig.Load().AllowRemote, "startup reset is written to config.json");
+        Check(!AppConfig.Load().ClearRemoteAccessOnStartup(), "second startup reset is a no-op");
+        Check(AppConfig.Load().AccessPassword == "K7M2QX9PAB", "password survives startup reset");
+        AppConfig again = AppConfig.Load();
+        again.DeviceName = "CfgTest2";
+        again.Save();
+        Check(AppConfig.Load().DeviceName == "CfgTest2", "repeated atomic save keeps the latest config");
+        Check(!File.Exists(AppPaths.ConfigFile + ".tmp"), "no temp config file left behind");
+        AppPaths.Initialize(Path.Combine(_root, "dataB"));
+    }
     private static void TestV2Unit()
     {
         Console.WriteLine("== v2 unit: AppLog");
@@ -467,7 +584,7 @@ internal static partial class TestRunner
         {
             PeerInfo peer = new PeerInfo { Id = "fake:127.0.0.1", Name = "LegacyFake", Address = "127.0.0.1", Port = fake.Port, IsOnline = true, Manual = true };
             TransferTask t = _a.SendAsync(peer, MakeOffer("TestA", path), null).GetAwaiter().GetResult();
-            Check(t.Status == TransferStatus.Completed && t.SavedTo == "legacy-fake", "2.0 sender completed against legacy receiver (" + t.Status + " " + t.Error + " savedTo=" + t.SavedTo + ")");
+            Check(t.Status == TransferStatus.Completed && string.Equals(t.SavedTo, _srcV2, StringComparison.OrdinalIgnoreCase), "2.0 sender completed against legacy receiver; remote-supplied SavedTo (legacy-fake) is ignored, local source folder is stored (" + t.Status + " " + t.Error + " savedTo=" + t.SavedTo + ")");
             bool done = fake.WaitDone(5000);
             Check(done && fake.Phase == "done", "fake legacy receiver finished (done=" + done + " phase=" + fake.Phase + " error=" + fake.Error + ")");
             Check(fake.SawAuthRequest, "legacy receiver saw the AuthRequest");

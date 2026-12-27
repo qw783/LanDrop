@@ -645,8 +645,8 @@ namespace LanDrop
             _config.ResetAccessPassword();
             _config.Save();
             _pwdValue.Text = RemoteSecurity.FormatPassword(_config.AccessPassword);
-            _msg.Text = "已生成新口令。请把新口令告诉对方，旧口令已立即失效。";
-            _msg.ForeColor = Theme.Success;
+            _msg.Text = "已生成新口令。旧口令不能再用于新连接，已建立的连接不受影响；如需立即断开，请关闭外网访问。";
+            _msg.ForeColor = Theme.Warn;
         }
 
         private void CopyToClipboard(string text, string what)

@@ -311,6 +311,12 @@ namespace LanDrop
             {
                 string dir = task.SavedTo;
                 if (string.IsNullOrEmpty(dir)) return;
+                if (!LocalPathSafety.IsSafeLocalPath(dir))
+                {
+                    AppLog.Warn("refused to open unsafe path from task=" + task.Id);
+                    ShowToast("保存位置无效，已拒绝打开。");
+                    return;
+                }
                 if (Directory.Exists(dir)) Process.Start("explorer.exe", "\"" + dir + "\"");
                 else if (File.Exists(dir)) Process.Start("explorer.exe", "/select,\"" + dir + "\"");
                 else ShowToast("保存位置已不存在：" + dir);

@@ -67,6 +67,9 @@ namespace LanDrop
                 AppConfig config;
                 try { config = AppConfig.Load(); }
                 catch { config = new AppConfig(); config.Normalize(); }
+                // Remote access must be switched on again by hand after every start; an unclean exit must not leave it open.
+                if (config.ClearRemoteAccessOnStartup())
+                    AppLog.Warn("remote access was still enabled at startup; reset to disabled (enable it again in the app if needed)");
                 if (!string.IsNullOrWhiteSpace(overrideName)) config.DeviceName = AppConfig.SanitizeDeviceName(overrideName);
 
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);

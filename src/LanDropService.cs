@@ -45,6 +45,10 @@ namespace LanDrop
         private bool _discoveryAvailable;
         private X509Certificate2 _serverCert;
 
+        /// <summary>Cap on simultaneous incoming connections (TLS handshakes included) so remote peers can not exhaust CPU or threads.</summary>
+        public const int MaxIncomingConnections = 64;
+        private int _incomingConnections;
+
         /// <summary>Failed remote-password attempts, bucketed by source IP.</summary>
         public AuthThrottle AuthThrottle { get { return _authThrottle; } }
 
@@ -165,9 +169,22 @@ namespace LanDrop
                     try { await Task.Delay(100, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
                     continue;
                 }
-                Task ignoredClient = Task.Run(() => HandleIncomingClientAsync(client));
+                if (Interlocked.Increment(ref _incomingConnections) > MaxIncomingConnections)
+                {
+                    // Over the limit: drop the socket immediately, before any TLS work is done for it.
+                    Interlocked.Decrement(ref _incomingConnections);
+                    try { client.Close(); } catch { }
+                    continue;
+                }
+                Task ignoredClient = Task.Run(() => RunIncomingClientAsync(client));
                 GC.KeepAlive(ignoredClient);
             }
+        }
+
+        private async Task RunIncomingClientAsync(TcpClient client)
+        {
+            try { await HandleIncomingClientAsync(client).ConfigureAwait(false); }
+            finally { Interlocked.Decrement(ref _incomingConnections); }
         }
 
         public void Stop()
@@ -594,6 +611,22 @@ namespace LanDrop
             };
         }
 
+        private static string GetLocalSourceFolder(Offer offer)
+        {
+            if (offer == null || offer.Files == null) return "";
+            foreach (OfferFile f in offer.Files)
+            {
+                if (f == null || string.IsNullOrEmpty(f.LocalPath)) continue;
+                try
+                {
+                    string dir = Path.GetDirectoryName(Path.GetFullPath(f.LocalPath));
+                    if (!string.IsNullOrEmpty(dir)) return dir;
+                }
+                catch { }
+            }
+            return "";
+        }
+
         // ------------------------------------------------------------------ sending
 
         public Task<TransferTask> SendAsync(PeerInfo peer, Offer offer, TransferTask existingTask)
@@ -743,7 +776,10 @@ namespace LanDrop
                         FailTask(task, saveError);
                         return task;
                     }
-                    task.SavedTo = result.SavedTo ?? "";
+                    // Never store or open a path supplied by the remote peer: a malicious receiver could return a
+                    // UNC share (leaking NTLM credentials) or crafted explorer arguments. Outgoing tasks always
+                    // point "open folder" at the local source location instead.
+                    task.SavedTo = GetLocalSourceFolder(offer);
                     task.TransferredBytes = task.TotalBytes;
                     task.BytesPerSecond = 0;
                     task.Status = TransferStatus.Completed;
